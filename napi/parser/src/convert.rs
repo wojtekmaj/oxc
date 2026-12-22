@@ -1,6 +1,6 @@
 use rustc_hash::FxHashMap;
 
-use oxc::syntax::module_record::{self, ModuleRecord};
+use oxc_syntax::module_record::{self, ModuleRecord};
 
 use crate::types::{
     DynamicImport, EcmaScriptModule, ExportExportName, ExportExportNameKind, ExportImportName,
@@ -75,8 +75,8 @@ impl From<&ModuleRecord<'_>> for EcmaScriptModule {
     }
 }
 
-impl From<&oxc::span::Span> for Span {
-    fn from(span: &oxc::span::Span) -> Self {
+impl From<&oxc_span::Span> for Span {
+    fn from(span: &oxc_span::Span) -> Self {
         Self { start: span.start, end: span.end }
     }
 }

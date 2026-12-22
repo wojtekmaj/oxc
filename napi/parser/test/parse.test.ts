@@ -341,6 +341,15 @@ describe("parse", () => {
         },
       });
     });
+
+    it.each([{}, { rawTransfer: true }, { experimentalLazy: true }])(
+      "reports conflicting u and v flags (%j)",
+      (options) => {
+        const result = parseRawSync("test.js", "/abc/uv", options);
+
+        expect(result.errors).toMatchObject([{ code: { scope: "TS", name: "1502" } }]);
+      },
+    );
   });
 
   describe("`TemplateLiteral`", () => {

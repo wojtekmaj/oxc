@@ -3,17 +3,15 @@ use std::mem;
 use napi::{Env, Task, bindgen_prelude::AsyncTask};
 use napi_derive::napi;
 
-use oxc::{
-    parser::{ParseOptions, ParserReturn, Source},
-    semantic::SemanticBuilder,
-    span::SourceType,
-};
 use oxc_napi::{Comment, NapiSource, OxcError, convert_utf8_to_utf16, get_source_type};
+use oxc_parser::{ParseOptions, ParserReturn, Source};
+use oxc_semantic::SemanticBuilder;
+use oxc_span::SourceType;
 
 #[cfg(not(feature = "tokens"))]
-use oxc::parser::config::NoTokensParserConfig;
+use oxc_parser::config::NoTokensParserConfig;
 #[cfg(feature = "tokens")]
-use oxc::parser::config::RuntimeParserConfig;
+use oxc_parser::config::RuntimeParserConfig;
 
 mod convert;
 mod types;

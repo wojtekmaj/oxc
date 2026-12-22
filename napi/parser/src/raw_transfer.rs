@@ -3,17 +3,14 @@ use std::{mem, ptr};
 use napi::{Env, Task, Unknown, bindgen_prelude::AsyncTask};
 use napi_derive::napi;
 
-use oxc::{
-    allocator::{Allocator, ArenaVec, FromIn},
-    ast_visit::utf8_to_utf16::Utf8ToUtf16,
-    parser::Source,
-    semantic::SemanticBuilder,
-};
-use oxc_allocator::fixed_size::RawTransferMetadata;
+use oxc_allocator::{Allocator, ArenaVec, FromIn, fixed_size::RawTransferMetadata};
+use oxc_ast_visit::utf8_to_utf16::Utf8ToUtf16;
 use oxc_napi::{
     get_source_type,
     raw_transfer::{self, RawTransferBuffer},
 };
+use oxc_parser::Source;
+use oxc_semantic::SemanticBuilder;
 
 #[cfg(feature = "tokens")]
 use oxc_estree_tokens::{ESTreeTokenOptions, update_tokens};
