@@ -198,8 +198,9 @@ impl<'a> PeepholeOptimizations {
                 if check.unsafe_to_move {
                     return;
                 }
-                IifeBindingRenamer { symbol_id, name, binding: Some(binding), locals: &[], ctx }
-                    .visit_expression(effect);
+                let rewrite =
+                    ReferenceRewrite::Iife { symbol_id, name, binding: Some(binding), locals: &[] };
+                ReferenceRewriter { rewrite, ctx }.visit_expression(effect);
                 let replacement = Self::join_sequence(
                     stmt_span,
                     effect.take_in(ctx),
@@ -245,7 +246,8 @@ impl<'a> PeepholeOptimizations {
         if let Some(effect) = body.effect {
             effects.push(effect.take_in(ctx));
         }
-        let mut renamer = IifeBindingRenamer { symbol_id, name, binding, locals: body.locals, ctx };
+        let rewrite = ReferenceRewrite::Iife { symbol_id, name, binding, locals: body.locals };
+        let mut renamer = ReferenceRewriter { rewrite, ctx };
         renamer.visit_expressions(&mut effects);
         renamer.visit_expression(body.result);
         let result = body.result.take_in(ctx);
@@ -959,8 +961,13 @@ impl<'a> PeepholeOptimizations {
         ctx: &mut TraverseCtx<'a>,
     ) {
         if !names.is_empty() {
-            LocalReferenceRenamer { names, ctx }.visit_function_body(body);
+            let rewrite = ReferenceRewrite::Locals(names);
+            ReferenceRewriter { rewrite, ctx }.visit_function_body(body);
         }
+    }
+
+    pub(super) fn recreate_primitive_reads(init: &mut Expression<'a>, ctx: &mut TraverseCtx<'a>) {
+        ReferenceRewriter { rewrite: ReferenceRewrite::RecreateReads, ctx }.visit_expression(init);
     }
 
     fn iife_callee<'b>(
@@ -1090,66 +1097,67 @@ struct PromotableBody<'a, 'b> {
     result: &'b mut Expression<'a>,
 }
 
-struct LocalReferenceRenamer<'a, 'b> {
-    names: &'b ArenaHashMap<'a, SymbolId, Ident<'a>>,
+enum ReferenceRewrite<'a, 'b> {
+    Locals(&'b ArenaHashMap<'a, SymbolId, Ident<'a>>),
+    Iife {
+        symbol_id: SymbolId,
+        name: Ident<'a>,
+        binding: Option<SymbolId>,
+        locals: &'b [VariableDeclarator<'a>],
+    },
+    RecreateReads,
+}
+
+// Share the generated walk and select the rewrite only at references and shorthand properties
+struct ReferenceRewriter<'a, 'b> {
+    rewrite: ReferenceRewrite<'a, 'b>,
     ctx: &'b mut TraverseCtx<'a>,
 }
 
-impl<'a> VisitJsMut<'a> for LocalReferenceRenamer<'a, '_> {
+impl<'a> VisitJsMut<'a> for ReferenceRewriter<'a, '_> {
     fn visit_identifier_reference(&mut self, ident: &mut IdentifierReference<'a>) {
-        if let Some(symbol_id) = self.ctx.scoping().get_reference(ident.reference_id()).symbol_id()
-            && let Some(&name) = self.names.get(&symbol_id)
-        {
-            ident.name = name;
-        }
-    }
+        let symbol = self.ctx.scoping().get_reference(ident.reference_id()).symbol_id();
 
-    fn visit_object_property(&mut self, property: &mut ObjectProperty<'a>) {
-        walk_js_mut::walk_object_property(self, property);
-        expand_renamed_shorthand(property, self.ctx);
-    }
-}
-
-struct IifeBindingRenamer<'a, 'b> {
-    symbol_id: SymbolId,
-    name: Ident<'a>,
-    binding: Option<SymbolId>,
-    locals: &'b [VariableDeclarator<'a>],
-    ctx: &'b mut TraverseCtx<'a>,
-}
-
-impl<'a> VisitJsMut<'a> for IifeBindingRenamer<'a, '_> {
-    fn visit_identifier_reference(&mut self, ident: &mut IdentifierReference<'a>) {
-        let Some(symbol_id) = self.ctx.scoping().get_reference(ident.reference_id()).symbol_id()
-        else {
-            return;
-        };
-        if symbol_id == self.symbol_id {
-            if let Some(binding) = self.binding {
-                self.ctx.replace_identifier_read(ident, self.name, binding);
-            } else {
-                ident.name = self.name;
+        match self.rewrite {
+            ReferenceRewrite::Locals(names) => {
+                if let Some(symbol_id) = symbol
+                    && let Some(&name) = names.get(&symbol_id)
+                {
+                    ident.name = name;
+                }
             }
-        } else if let Some(local) = self.locals.iter().find_map(|local| {
-            let id = local.id.get_binding_identifier()?;
-            (id.symbol_id() == symbol_id).then_some(id)
-        }) {
-            ident.name = local.name;
+            ReferenceRewrite::Iife { symbol_id, name, binding, locals } => {
+                let Some(symbol) = symbol else { return };
+
+                if symbol == symbol_id {
+                    if let Some(binding) = binding {
+                        self.ctx.replace_identifier_read(ident, name, binding);
+                    } else {
+                        ident.name = name;
+                    }
+                } else if let Some(local) = locals.iter().find_map(|local| {
+                    let id = local.id.get_binding_identifier()?;
+                    (id.symbol_id() == symbol).then_some(id)
+                }) {
+                    ident.name = local.name;
+                }
+            }
+            ReferenceRewrite::RecreateReads => {
+                self.ctx.replace_identifier_read(ident, ident.name, symbol.unwrap());
+            }
         }
     }
 
     fn visit_object_property(&mut self, property: &mut ObjectProperty<'a>) {
         walk_js_mut::walk_object_property(self, property);
-        expand_renamed_shorthand(property, self.ctx);
-    }
-}
 
-fn expand_renamed_shorthand<'a>(property: &mut ObjectProperty<'a>, ctx: &mut TraverseCtx<'a>) {
-    if property.shorthand
-        && let Expression::Identifier(ident) = &property.value
-        && !property.key.is_specific_id(ident.name)
-    {
-        PeepholeOptimizations::expand_object_shorthand(property, ctx);
+        if property.shorthand
+            && !matches!(self.rewrite, ReferenceRewrite::RecreateReads)
+            && let Expression::Identifier(ident) = &property.value
+            && !property.key.is_specific_id(ident.name)
+        {
+            PeepholeOptimizations::expand_object_shorthand(property, self.ctx);
+        }
     }
 }
 

@@ -589,8 +589,8 @@ fn reuse_stable_iife_arguments() {
         "function f(x) { return log(x), x * x }",
     );
     test(
-        "function f(x) { return (a => [a, {a}, use(a, a)])(x) }",
-        "function f(x) { return [x, {a: x}, use(x, x)] }",
+        "function f(x) { return (a => [a, {a, other}, use(a, a)])(x) }",
+        "function f(x) { return [x, {a: x, other}, use(x, x)] }",
     );
     test(
         "function f(x) { return (__proto__ => ({__proto__, other: __proto__}))(x) }",
