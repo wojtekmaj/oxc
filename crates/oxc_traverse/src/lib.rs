@@ -74,12 +74,11 @@ pub use context::{
 
 mod generated {
     pub mod ancestor;
-    pub mod scopes_collector;
     pub mod traverse;
     pub mod walk;
 }
+use generated::walk::walk_ast;
 pub use generated::{ancestor, ancestor::Ancestor, traverse::Traverse};
-use generated::{scopes_collector, walk::walk_ast};
 
 mod compile_fail_tests;
 

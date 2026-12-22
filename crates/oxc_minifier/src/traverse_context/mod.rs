@@ -16,7 +16,6 @@ mod dropped_subtree_collector;
 mod ecma_context;
 mod pass_flush;
 mod reusable;
-mod scopes_collector;
 mod scoping;
 use ancestry::PopToken;
 pub use ancestry::TraverseAncestry;

@@ -199,7 +199,7 @@ impl<'a> Traverse<'a, TransformState<'a>> for ClassStaticBlock<'a> {
         // Parameter evaluation has no statement list for per-call temporaries. Wrap before
         // capturing object keys so their declarations are inserted inside the fresh scope.
         if matches!(ctx.parent(), Ancestor::FormalParameterInitializer(_))
-            && NeedsTemporaryScope::check(expr)
+            && ClassSearch::needs_temporary_scope(expr)
         {
             if let Expression::ClassExpression(class) = expr.get_inner_expression() {
                 if class.id.is_none() {
@@ -237,7 +237,7 @@ impl<'a> Traverse<'a, TransformState<'a>> for ClassStaticBlock<'a> {
         if let Expression::ClassExpression(class) = expr
             && Self::needs_name_scope(class)
         {
-            if ContainsSuspension::check(class) {
+            if ClassSearch::contains_suspension(class) {
                 // Await/yield must stay in the surrounding function. Store names used by
                 // instance initializers in the class itself instead of wrapping evaluation.
                 self.capture_suspended_names(class, ctx);
@@ -258,7 +258,8 @@ impl<'a> Traverse<'a, TransformState<'a>> for ClassStaticBlock<'a> {
         prop: &mut PropertyDefinition<'a>,
         ctx: &mut TraverseCtx<'a>,
     ) {
-        let wrap = !prop.r#static && prop.value.as_ref().is_some_and(NeedsTemporaryScope::check);
+        let wrap =
+            !prop.r#static && prop.value.as_ref().is_some_and(ClassSearch::needs_temporary_scope);
         let class = prop.value.as_ref().and_then(|value| {
             if wrap {
                 match value.get_inner_expression() {
@@ -527,7 +528,7 @@ impl<'a> ClassStaticBlock<'a> {
 
     fn needs_declaration_initializer(class: &Class<'_>) -> bool {
         Self::has_trailing_blocks(class)
-            || (Self::needs_name_scope(class) && ContainsSuspension::check(class))
+            || (Self::needs_name_scope(class) && ClassSearch::contains_suspension(class))
     }
 
     /// A suspending class cannot be moved into an arrow. Its computed keys are evaluated
@@ -549,8 +550,9 @@ impl<'a> ClassStaticBlock<'a> {
                 else {
                     return None;
                 };
-                (value.id.is_none() && NeedsTemporaryScope::check(prop.value.as_ref().unwrap()))
-                    .then_some(index)
+                (value.id.is_none()
+                    && ClassSearch::needs_temporary_scope(prop.value.as_ref().unwrap()))
+                .then_some(index)
             })
             .collect::<Vec<_>>();
         if indices.is_empty() {
@@ -715,7 +717,7 @@ impl<'a> ClassStaticBlock<'a> {
                 let ClassElement::PropertyDefinition(prop) = element else { return false };
                 !prop.r#static
                     && Self::needs_name_temp(prop)
-                    && prop.value.as_ref().is_some_and(NeedsTemporaryScope::check)
+                    && prop.value.as_ref().is_some_and(ClassSearch::needs_temporary_scope)
             })
     }
 
@@ -1028,51 +1030,56 @@ struct ClassBindingRebinder<'a, 'ctx> {
     ctx: &'ctx mut TraverseCtx<'a>,
 }
 
-#[derive(Default)]
-struct NeedsTemporaryScope(bool);
+enum ClassSearch {
+    TemporaryScope,
+    Suspension,
+    Found,
+}
 
-impl NeedsTemporaryScope {
-    fn check(expr: &Expression<'_>) -> bool {
-        let mut visitor = Self::default();
+impl ClassSearch {
+    fn needs_temporary_scope(expr: &Expression<'_>) -> bool {
+        let mut visitor = Self::TemporaryScope;
         visitor.visit_expression(expr);
-        visitor.0
+        matches!(visitor, Self::Found)
+    }
+
+    fn contains_suspension(class: &Class<'_>) -> bool {
+        let mut visitor = Self::Suspension;
+        visitor.visit_class(class);
+        matches!(visitor, Self::Found)
     }
 }
 
-impl<'a> Visit<'a> for NeedsTemporaryScope {
+impl<'a> Visit<'a> for ClassSearch {
     fn visit_class(&mut self, class: &Class<'a>) {
-        if ClassStaticBlock::has_trailing_blocks(class)
-            || ClassStaticBlock::needs_static_name_scope(class)
+        if matches!(self, Self::TemporaryScope)
+            && (ClassStaticBlock::has_trailing_blocks(class)
+                || ClassStaticBlock::needs_static_name_scope(class))
         {
-            self.0 = true;
-        } else {
+            *self = Self::Found;
+        } else if !matches!(self, Self::Found) {
             // Blocks folded into ordinary fields need no enclosing temporaries. Nested
             // classes may still introduce deferred closures or captured property keys.
             walk::walk_class(self, class);
         }
     }
-    fn visit_function(&mut self, _function: &Function<'a>, _flags: ScopeFlags) {}
-    fn visit_arrow_function_expression(&mut self, _arrow: &ArrowFunctionExpression<'a>) {}
-}
 
-#[derive(Default)]
-struct ContainsSuspension(bool);
+    fn visit_await_expression(&mut self, expr: &AwaitExpression<'a>) {
+        match self {
+            Self::Suspension => *self = Self::Found,
+            Self::TemporaryScope => walk::walk_await_expression(self, expr),
+            Self::Found => {}
+        }
+    }
 
-impl ContainsSuspension {
-    fn check(class: &Class<'_>) -> bool {
-        let mut visitor = Self::default();
-        visitor.visit_class(class);
-        visitor.0
+    fn visit_yield_expression(&mut self, expr: &YieldExpression<'a>) {
+        match self {
+            Self::Suspension => *self = Self::Found,
+            Self::TemporaryScope => walk::walk_yield_expression(self, expr),
+            Self::Found => {}
+        }
     }
-}
 
-impl<'a> Visit<'a> for ContainsSuspension {
-    fn visit_await_expression(&mut self, _expr: &AwaitExpression<'a>) {
-        self.0 = true;
-    }
-    fn visit_yield_expression(&mut self, _expr: &YieldExpression<'a>) {
-        self.0 = true;
-    }
     fn visit_function(&mut self, _function: &Function<'a>, _flags: ScopeFlags) {}
     fn visit_arrow_function_expression(&mut self, _arrow: &ArrowFunctionExpression<'a>) {}
 }

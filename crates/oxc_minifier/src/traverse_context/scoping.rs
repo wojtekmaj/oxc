@@ -1,6 +1,6 @@
 use oxc_allocator::{Allocator, ArenaStringBuilder, ArenaVec};
 use oxc_ast::ast::Statement;
-use oxc_ast_visit::Visit;
+use oxc_ast_visit::{ChildScopeCollector, Visit};
 use oxc_semantic::{NodeId, Reference, Scoping};
 use oxc_str::Ident;
 use oxc_syntax::{
@@ -8,8 +8,6 @@ use oxc_syntax::{
     scope::{ScopeFlags, ScopeId},
     symbol::SymbolId,
 };
-
-use super::scopes_collector::ChildScopeCollector;
 
 /// Traverse scope context.
 ///
@@ -130,7 +128,7 @@ impl TraverseScoping {
         stmts: &ArenaVec<'_, Statement<'_>>,
         flags: ScopeFlags,
     ) -> ScopeId {
-        let mut collector = ChildScopeCollector::new();
+        let mut collector = ChildScopeCollector::default();
         collector.visit_statements(stmts);
         // Create new scope as child of parent
         let new_scope_id = self.create_child_scope(self.current_scope_id, flags);

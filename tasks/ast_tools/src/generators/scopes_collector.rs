@@ -1,4 +1,4 @@
-//! Generator for the `ChildScopeCollector` visitors used by traverse and minifier.
+//! Generator for the `ChildScopeCollector` visitor used by traverse and minifier.
 
 use std::iter;
 
@@ -8,7 +8,7 @@ use quote::quote;
 use oxc_index::IndexVec;
 
 use crate::{
-    Codegen, Generator, MINIFIER_CRATE_PATH, TRAVERSE_CRATE_PATH,
+    AST_VISIT_CRATE_PATH, Codegen, Generator,
     output::{Output, output_path},
     schema::{Def, EnumDef, FieldDef, Schema, StructDef, StructOrEnum, TypeDef, TypeId},
     utils::{create_ident, create_ident_tokens},
@@ -29,18 +29,11 @@ impl Generator for ScopesCollectorGenerator {
         ScopesCalculator::new(schema).calculate_all();
     }
 
-    fn generate_many(&self, schema: &Schema, _codegen: &Codegen) -> Vec<Output> {
-        let tokens = generate(schema);
-        vec![
-            Output::Rust {
-                path: output_path(TRAVERSE_CRATE_PATH, "scopes_collector.rs"),
-                tokens: tokens.clone(),
-            },
-            Output::Rust {
-                path: format!("{MINIFIER_CRATE_PATH}/src/traverse_context/scopes_collector.rs"),
-                tokens,
-            },
-        ]
+    fn generate(&self, schema: &Schema, _codegen: &Codegen) -> Output {
+        Output::Rust {
+            path: output_path(AST_VISIT_CRATE_PATH, "scopes_collector.rs"),
+            tokens: generate(schema),
+        }
     }
 }
 
@@ -250,26 +243,24 @@ fn generate(schema: &Schema) -> TokenStream {
 
         ///@@line_break
         use oxc_ast::ast::*;
-        use oxc_ast_visit::Visit;
         use oxc_syntax::scope::{ScopeFlags, ScopeId};
+
+        ///@@line_break
+        use crate::Visit;
 
         ///@@line_break
         /// Visitor that locates all child scopes.
         ///
         /// Note: Direct child scopes only, not grandchild scopes.
         /// Does not do full traversal - stops each time it hits a node with a scope.
+        #[derive(Default)]
         pub struct ChildScopeCollector {
-            pub(crate) scope_ids: Vec<ScopeId>,
+            pub scope_ids: Vec<ScopeId>,
         }
 
         ///@@line_break
         impl ChildScopeCollector {
-            pub(crate) fn new() -> Self {
-                Self { scope_ids: vec![] }
-            }
-
-            ///@@line_break
-            pub(crate) fn add_scope(&mut self, scope_id: &Cell<Option<ScopeId>>) {
+            fn add_scope(&mut self, scope_id: &Cell<Option<ScopeId>>) {
                 self.scope_ids.push(scope_id.get().unwrap());
             }
         }

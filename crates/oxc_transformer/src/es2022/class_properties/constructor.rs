@@ -300,8 +300,11 @@ impl<'a> ClassProperties<'a> {
         ctx: &mut TraverseCtx<'a>,
     ) -> (InstanceInitScopes, InstanceInitsInsertLocation<'a>) {
         // Find any `super()`s in constructor params and replace with `_super.call(super())`
-        let replacer = ConstructorParamsSuperReplacer::new(ctx);
-        if let Some((super_func_scope_id, insert_location)) = replacer.replace(constructor) {
+        let mut replacer = ConstructorSuperReplacer::new(ctx);
+
+        if let Some((super_func_scope_id, insert_location)) =
+            replacer.replace_in_params(constructor)
+        {
             // `super()` found in constructor's params.
             // Property initializers will be inserted in a `_super` function *outside* class.
             let insert_scopes = InstanceInitScopes {
@@ -315,8 +318,8 @@ impl<'a> ClassProperties<'a> {
         // Property initializers will be inserted after `super()` statement,
         // or in a `_super` function inserted at top of constructor.
         let constructor_scope_id = constructor.scope_id();
-        let replacer = ConstructorBodySuperReplacer::new(constructor_scope_id, ctx);
-        let (super_func_scope_id, insert_location) = replacer.replace(constructor);
+        let (super_func_scope_id, insert_location) =
+            replacer.replace_in_body(constructor, constructor_scope_id);
 
         // Only include `constructor_scope_id` in return value if constructor's scope has some bindings.
         // If it doesn't, no need to check for shadowed symbols in instance prop initializers,
@@ -570,26 +573,27 @@ impl<'a> ClassProperties<'a> {
     }
 }
 
-/// Visitor for transforming `super()` in class constructor params.
-struct ConstructorParamsSuperReplacer<'a, 'ctx> {
+/// Visitor for transforming `super()` in class constructor parameters and body.
+struct ConstructorSuperReplacer<'a, 'ctx> {
+    /// Set when the helper belongs inside the constructor, after checking the parameters.
+    constructor_scope_id: Option<ScopeId>,
     /// Binding for `_super` function.
-    /// Initially `None`. Binding is created if `super()` is found.
     super_binding: Option<BoundIdentifier<'a>>,
     ctx: &'ctx mut TraverseCtx<'a>,
 }
 
-impl<'a, 'ctx> ConstructorParamsSuperReplacer<'a, 'ctx> {
+impl<'a, 'ctx> ConstructorSuperReplacer<'a, 'ctx> {
     fn new(ctx: &'ctx mut TraverseCtx<'a>) -> Self {
-        Self { super_binding: None, ctx }
+        Self { constructor_scope_id: None, super_binding: None, ctx }
     }
 
-    /// Replace `super()` in constructor params with `_super().call(super())`.
+    /// Replace `super()` in constructor params with `_super.call(super())`.
     ///
     /// If not found in params, returns `None`.
     ///
     /// If it is found, also replaces any `super()` calls in constructor body.
-    fn replace(
-        mut self,
+    fn replace_in_params(
+        &mut self,
         constructor: &mut Function<'a>,
     ) -> Option<(ScopeId, InstanceInitsInsertLocation<'a>)> {
         self.visit_formal_parameters(&mut constructor.params);
@@ -610,7 +614,7 @@ impl<'a, 'ctx> ConstructorParamsSuperReplacer<'a, 'ctx> {
         let body_stmts = &mut constructor.body.as_mut().unwrap().statements;
         self.visit_statements(body_stmts);
 
-        let super_binding = self.super_binding.unwrap();
+        let super_binding = self.super_binding.take().unwrap();
         let insert_location = InstanceInitsInsertLocation::SuperFnOutsideClass(super_binding);
 
         // Create scope for `_super` function
@@ -625,13 +629,14 @@ impl<'a, 'ctx> ConstructorParamsSuperReplacer<'a, 'ctx> {
     }
 }
 
-impl<'a> VisitJsMut<'a> for ConstructorParamsSuperReplacer<'a, '_> {
+impl<'a> VisitJsMut<'a> for ConstructorSuperReplacer<'a, '_> {
     /// Replace `super()` with `_super.call(super())`.
     // `#[inline]` to make hot path for all other expressions as cheap as possible.
     #[inline]
     fn visit_expression(&mut self, expr: &mut Expression<'a>) {
         if let Expression::CallExpression(call_expr) = expr
             && call_expr.callee.is_super()
+            && self.constructor_scope_id.is_none()
         {
             // Walk `CallExpression`'s arguments here rather than falling through to `walk_expression`
             // below to avoid infinite loop as `super()` gets visited over and over
@@ -643,6 +648,20 @@ impl<'a> VisitJsMut<'a> for ConstructorParamsSuperReplacer<'a, '_> {
         }
 
         walk_js_mut::walk_expression(self, expr);
+    }
+
+    /// Replace `super()` with `_super()`.
+    // Keep the common path for other calls cheap
+    #[inline]
+    fn visit_call_expression(&mut self, call_expr: &mut CallExpression<'a>) {
+        if let Expression::Super(super_) = &call_expr.callee
+            && self.constructor_scope_id.is_some()
+        {
+            let span = super_.span;
+            self.replace_super(call_expr, span);
+        }
+
+        walk_js_mut::walk_call_expression(self, call_expr);
     }
 
     // Stop traversing where scope of current `super` ends
@@ -689,7 +708,7 @@ impl<'a> VisitJsMut<'a> for ConstructorParamsSuperReplacer<'a, '_> {
     }
 }
 
-impl<'a> ConstructorParamsSuperReplacer<'a, '_> {
+impl<'a> ConstructorSuperReplacer<'a, '_> {
     /// Wrap `super()` -> `_super.call(super())`
     fn wrap_super(&mut self, expr: &mut Expression<'a>, span: Span) {
         let super_binding = self.super_binding.get_or_insert_with(|| {
@@ -718,23 +737,6 @@ impl<'a> ConstructorParamsSuperReplacer<'a, '_> {
             )
         });
     }
-}
-
-/// Visitor for transforming `super()` in class constructor body.
-struct ConstructorBodySuperReplacer<'a, 'ctx> {
-    /// Scope of class constructor
-    constructor_scope_id: ScopeId,
-    /// Binding for `_super` function.
-    /// Initially `None`. Binding is created if `super()` is found in position other than top-level,
-    /// that requires a `_super` function.
-    super_binding: Option<BoundIdentifier<'a>>,
-    ctx: &'ctx mut TraverseCtx<'a>,
-}
-
-impl<'a, 'ctx> ConstructorBodySuperReplacer<'a, 'ctx> {
-    fn new(constructor_scope_id: ScopeId, ctx: &'ctx mut TraverseCtx<'a>) -> Self {
-        Self { constructor_scope_id, super_binding: None, ctx }
-    }
 
     /// If `super()` found first as a top level statement (`constructor() { let x; super(); }`),
     /// does not alter constructor, and returns `InstanceInitsInsertLocation::ExistingConstructor`
@@ -742,10 +744,13 @@ impl<'a, 'ctx> ConstructorBodySuperReplacer<'a, 'ctx> {
     ///
     /// Otherwise, replaces any `super()` calls with `_super()` and returns
     /// `InstanceInitsInsertLocation::SuperFnInsideConstructor`, and `ScopeId` for `_super` function.
-    fn replace(
+    fn replace_in_body(
         mut self,
         constructor: &mut Function<'a>,
+        constructor_scope_id: ScopeId,
     ) -> (ScopeId, InstanceInitsInsertLocation<'a>) {
+        self.constructor_scope_id = Some(constructor_scope_id);
+
         // This is not a real loop. It always breaks on 1st iteration.
         // Only here so that can break out of it from within inner `for` loop.
         #[expect(clippy::never_loop)]
@@ -771,7 +776,7 @@ impl<'a, 'ctx> ConstructorBodySuperReplacer<'a, 'ctx> {
                         // So can just insert initializers after it - no need for `_super` function.
                         let insert_location =
                             InstanceInitsInsertLocation::ExistingConstructor(index + 1);
-                        return (self.constructor_scope_id, insert_location);
+                        return (constructor_scope_id, insert_location);
                     }
 
                     // `super()` was previously found in nested position before this.
@@ -808,7 +813,7 @@ impl<'a, 'ctx> ConstructorBodySuperReplacer<'a, 'ctx> {
         }
 
         let super_func_scope_id = self.ctx.scoping_mut().add_scope(
-            Some(self.constructor_scope_id),
+            Some(constructor_scope_id),
             NodeId::DUMMY,
             ScopeFlags::Function | ScopeFlags::Arrow | ScopeFlags::StrictMode,
         );
@@ -816,66 +821,7 @@ impl<'a, 'ctx> ConstructorBodySuperReplacer<'a, 'ctx> {
         let insert_location = InstanceInitsInsertLocation::SuperFnInsideConstructor(super_binding);
         (super_func_scope_id, insert_location)
     }
-}
 
-impl<'a> VisitJsMut<'a> for ConstructorBodySuperReplacer<'a, '_> {
-    /// Replace `super()` with `_super()`.
-    // `#[inline]` to make hot path for all other function calls as cheap as possible.
-    #[inline]
-    fn visit_call_expression(&mut self, call_expr: &mut CallExpression<'a>) {
-        if let Expression::Super(super_) = &call_expr.callee {
-            let span = super_.span;
-            self.replace_super(call_expr, span);
-        }
-
-        walk_js_mut::walk_call_expression(self, call_expr);
-    }
-
-    // Stop traversing where scope of current `super` ends
-    #[inline]
-    fn visit_function(&mut self, _func: &mut Function<'a>, _flags: ScopeFlags) {}
-
-    #[inline]
-    fn visit_static_block(&mut self, _block: &mut StaticBlock) {}
-
-    #[inline]
-    fn visit_ts_module_block(&mut self, _block: &mut TSModuleBlock<'a>) {}
-
-    #[inline]
-    fn visit_property_definition(&mut self, prop: &mut PropertyDefinition<'a>) {
-        // `super()` in computed key of property or method refers to super binding of parent class.
-        // So visit computed `key`, but not `value`.
-        // ```js
-        // class Outer extends OuterSuper {
-        //   constructor() {
-        //     class Inner extends InnerSuper {
-        //       [super().foo] = 1; // `super()` refers to `Outer`'s super class
-        //       [super().bar]() {} // `super()` refers to `Outer`'s super class
-        //       x = super(); // `super()` refers to `Inner`'s super class, but illegal syntax
-        //     }
-        //   }
-        // }
-        // ```
-        // Don't visit `type_annotation` field because can't contain `super()`.
-        // TODO: Are decorators in scope?
-        self.visit_decorators(&mut prop.decorators);
-        if prop.key.is_computed() {
-            self.visit_property_key(&mut prop.key);
-        }
-    }
-
-    #[inline]
-    fn visit_accessor_property(&mut self, prop: &mut AccessorProperty<'a>) {
-        // Visit computed `key` but not `value`, for same reasons as `visit_property_definition` above.
-        // TODO: Are decorators in scope?
-        self.visit_decorators(&mut prop.decorators);
-        if prop.key.is_computed() {
-            self.visit_property_key(&mut prop.key);
-        }
-    }
-}
-
-impl<'a> ConstructorBodySuperReplacer<'a, '_> {
     /// Replace `super(arg1, arg2)` with `_super(arg1, arg2)`
     fn replace_super(&mut self, call_expr: &mut CallExpression<'a>, span: Span) {
         if self.super_binding.is_none() {
@@ -890,7 +836,7 @@ impl<'a> ConstructorBodySuperReplacer<'a, '_> {
     fn create_super_binding(&mut self) -> BoundIdentifier<'a> {
         self.ctx.generate_uid(
             "super",
-            self.constructor_scope_id,
+            self.constructor_scope_id.unwrap(),
             SymbolFlags::FunctionScopedVariable,
         )
     }
