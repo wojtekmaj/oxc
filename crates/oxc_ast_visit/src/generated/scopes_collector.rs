@@ -12,23 +12,21 @@
 use std::cell::Cell;
 
 use oxc_ast::ast::*;
-use oxc_ast_visit::Visit;
 use oxc_syntax::scope::{ScopeFlags, ScopeId};
+
+use crate::Visit;
 
 /// Visitor that locates all child scopes.
 ///
 /// Note: Direct child scopes only, not grandchild scopes.
 /// Does not do full traversal - stops each time it hits a node with a scope.
+#[derive(Default)]
 pub struct ChildScopeCollector {
-    pub(crate) scope_ids: Vec<ScopeId>,
+    pub scope_ids: Vec<ScopeId>,
 }
 
 impl ChildScopeCollector {
-    pub(crate) fn new() -> Self {
-        Self { scope_ids: vec![] }
-    }
-
-    pub(crate) fn add_scope(&mut self, scope_id: &Cell<Option<ScopeId>>) {
+    fn add_scope(&mut self, scope_id: &Cell<Option<ScopeId>>) {
         self.scope_ids.push(scope_id.get().unwrap());
     }
 }
