@@ -28,6 +28,7 @@ function isCommand(value: string | undefined): value is Command {
 const { values, positionals } = parseArgs({
   allowPositionals: true,
   options: {
+    "compact-transform": { type: "boolean", default: false },
     corpus: { type: "string" },
     target: { type: "string" },
     help: { type: "boolean", default: false },
@@ -36,6 +37,7 @@ const { values, positionals } = parseArgs({
 if (values.help) {
   console.log(`Usage:
   just pgo prepare [--corpus target/pgo/corpus]
+  just pgo transform --compact-transform
   just pgo <package> --corpus target/pgo/corpus [--target <native-triple>]
 
 Preparation clones and installs corpus projects in a temporary directory.
@@ -46,6 +48,12 @@ const [command] = positionals;
 if (positionals.length !== 1 || !isCommand(command)) {
   throw new Error("Choose parser, transform, minify, all, or prepare; see --help");
 }
+const compactTransform = values["compact-transform"];
+
+if (compactTransform && command !== "transform") {
+  throw new Error("--compact-transform requires the transform package");
+}
+
 const directory = resolve(root, values.corpus ?? "target/pgo/corpus");
 if (command === "prepare") {
   await largeStackWorker(new URL("./prepare.ts", import.meta.url), {
@@ -97,6 +105,23 @@ for (const name of selectedPackages) {
     await mkdir(stage, { recursive: true });
     const config = join(work, `${phase}.toml`);
     const flags = [flag, ...pgoRustflags];
+
+    if (compactTransform && phase === "optimized") {
+      if (target.endsWith("-apple-darwin")) flags.push("-Clink-arg=-Wl,-deduplicate");
+
+      flags.push(
+        "-Cllvm-args=-pgso-lwss-only=false",
+        "-Cllvm-args=-inline-threshold=25",
+        "-Cllvm-args=-profile-summary-cutoff-cold=999990",
+      );
+
+      if (target.startsWith("aarch64-")) {
+        flags.push("-Cllvm-args=-enable-machine-outliner=conservative-pgo");
+      }
+
+      flags.push("-Ccodegen-units=1");
+    }
+
     await writeFile(
       config,
       `target.${JSON.stringify(target)}.rustflags = ${JSON.stringify(flags)}\n`,
@@ -167,6 +192,23 @@ for (const name of selectedPackages) {
     );
   }
   if (!trained) throw new Error(`No ${name} training inputs`);
+
+  if (compactTransform) {
+    await run(process.execPath, [join(root, "tasks/pgo/train-transform.ts"), instrumented], {
+      env: { ...process.env, LLVM_PROFILE_FILE: join(raw, "transform-%m-%p.profraw") },
+    });
+
+    const supplemental = await readdir(raw);
+
+    if (!supplemental.some((file) => file.startsWith("transform-") && file.endsWith(".profraw"))) {
+      throw new Error("Missing supplemental transformer profile");
+    }
+
+    workloads["decorators-metadata-sync"] = 1;
+    workloads["derived-classes-sync"] = 1;
+    workloads["jsx-refresh-sync"] = 1;
+  }
+
   console.log(`${name} workloads: ${JSON.stringify(workloads)}`);
   const profiles = (await readdir(raw)).filter((file) => file.endsWith(".profraw"));
   if (!profiles.length) throw new Error(`No profiles generated for ${name}/${target}`);
@@ -198,6 +240,7 @@ for (const name of selectedPackages) {
         skipped,
         diagnostics,
         downlevelSkipped,
+        compactTransform: compactTransform || undefined,
         workloads,
         summary,
       },
