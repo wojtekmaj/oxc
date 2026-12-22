@@ -30,6 +30,7 @@ const { values, positionals } = parseArgs({
   options: {
     corpus: { type: "string" },
     target: { type: "string" },
+    "sort-parser": { type: "boolean", default: false },
     help: { type: "boolean", default: false },
   },
 });
@@ -37,6 +38,7 @@ if (values.help) {
   console.log(`Usage:
   just pgo prepare [--corpus target/pgo/corpus]
   just pgo <package> --corpus target/pgo/corpus [--target <native-triple>]
+  just pgo parser --sort-parser  (native macOS or GNU/Linux)
 
 Preparation clones and installs corpus projects in a temporary directory.
 Install the pinned toolchain's profiler with: rustup component add llvm-tools-preview`);
@@ -46,6 +48,12 @@ const [command] = positionals;
 if (positionals.length !== 1 || !isCommand(command)) {
   throw new Error("Choose parser, transform, minify, all, or prepare; see --help");
 }
+const sortParser = values["sort-parser"];
+
+if (sortParser && command !== "parser") {
+  throw new Error("--sort-parser requires the parser package");
+}
+
 const directory = resolve(root, values.corpus ?? "target/pgo/corpus");
 if (command === "prepare") {
   await largeStackWorker(new URL("./prepare.ts", import.meta.url), {
@@ -65,6 +73,11 @@ if (!host || !requestedTarget || !platform || requestedTarget !== host) {
   );
 }
 const target = requestedTarget;
+
+if (sortParser && !target.endsWith("-apple-darwin") && !target.endsWith("-linux-gnu")) {
+  throw new Error("--sort-parser needs LLVM compression sorting for Mach-O or ELF");
+}
+
 const sysroot = await run("rustc", ["--print", "sysroot"], { capture: true });
 const profdata = join(
   sysroot,
@@ -97,6 +110,23 @@ for (const name of selectedPackages) {
     await mkdir(stage, { recursive: true });
     const config = join(work, `${phase}.toml`);
     const flags = [flag, ...pgoRustflags];
+
+    if (sortParser && phase === "optimized") {
+      const apple = target.endsWith("-apple-darwin");
+      const driver = apple ? "ld64.lld" : "ld.lld";
+      const linker = join(sysroot, "lib/rustlib", target, "bin/gcc-ld", driver);
+      await stat(linker);
+
+      if (apple) {
+        flags.push(`-Clink-arg=-fuse-ld=${linker}`);
+      } else {
+        flags.push("-Clinker=clang", `-Clink-arg=--ld-path=${linker}`);
+      }
+
+      const folding = apple ? "safe_thunks" : "safe";
+      flags.push(`-Clink-arg=-Wl,--bp-compression-sort=both,--icf=${folding}`);
+    }
+
     await writeFile(
       config,
       `target.${JSON.stringify(target)}.rustflags = ${JSON.stringify(flags)}\n`,
@@ -198,6 +228,7 @@ for (const name of selectedPackages) {
         skipped,
         diagnostics,
         downlevelSkipped,
+        sortParser: sortParser || undefined,
         workloads,
         summary,
       },
