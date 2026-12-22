@@ -2,16 +2,14 @@
 
 use rustc_hash::FxHashMap;
 
-use oxc::{
-    allocator::{Allocator, ArenaVec, Box, FromIn},
-    ast::ast::{Comment, Program},
-    diagnostics::{LabeledSpan, NamedSource, OxcDiagnostic, Severity},
-    span::Span,
-    syntax::module_record::{DynamicImport, ExportEntry, ImportEntry, ModuleRecord, NameSpan},
-};
+use oxc_allocator::{Allocator, ArenaVec, Box, FromIn};
+use oxc_ast::ast::{Comment, Program};
 use oxc_ast_macros::ast;
+use oxc_diagnostics::{LabeledSpan, NamedSource, OxcDiagnostic, Severity};
 use oxc_estree::ESTree;
+use oxc_span::Span;
 use oxc_str::Str;
+use oxc_syntax::module_record::{DynamicImport, ExportEntry, ImportEntry, ModuleRecord, NameSpan};
 
 /// The main struct containing all deserializable data in raw transfer.
 #[ast]

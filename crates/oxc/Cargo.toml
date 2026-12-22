@@ -35,7 +35,7 @@ oxc_diagnostics = { workspace = true }
 oxc_isolated_declarations = { workspace = true, optional = true }
 oxc_mangler = { workspace = true, optional = true }
 oxc_minifier = { workspace = true, optional = true }
-oxc_parser = { workspace = true, features = [] }
+oxc_parser = { workspace = true, features = ["regular_expression"] }
 oxc_regular_expression = { workspace = true, optional = true }
 oxc_semantic = { workspace = true, optional = true }
 oxc_span = { workspace = true }
@@ -66,7 +66,7 @@ mangler = ["oxc_mangler"]
 cfg = ["oxc_cfg", "oxc_semantic/cfg"]
 isolated_declarations = ["oxc_isolated_declarations"]
 ast_visit = ["oxc_ast_visit"]
-regular_expression = ["oxc_regular_expression", "oxc_parser/regular_expression"]
+regular_expression = ["oxc_regular_expression"]
 
 serialize = [
   "oxc_ast/serialize",
